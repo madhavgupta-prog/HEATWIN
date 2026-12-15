@@ -17,7 +17,7 @@ from typing import Optional, Set
 import cv2
 import websockets
 
-from gesture.classifier import current_gesture, pinch_height, pinch_ratio
+from gesture.classifier import current_gesture, pinch_ratio
 from gesture.controller import DEFAULT_BASE, GestureController
 from gesture.drawing import draw_hand
 from gesture.hand_tracker import HandTracker
@@ -203,11 +203,8 @@ def main() -> None:
                 gesture = current_gesture(landmarks)
                 if landmarks:
                     ratio = pinch_ratio(landmarks)
-                pinch_y = (
-                    pinch_height(landmarks)
-                    if gesture == "pinch" and landmarks
-                    else None
-                )
+                    # pinch midpoint y (thumb tip + index tip) / 2, always
+                    pinch_y = (landmarks[4][1] + landmarks[8][1]) / 2
                 events = controller.feed(gesture, pinch_y, ratio, now)
                 for event in events:
                     print("event:", event)
@@ -228,13 +225,21 @@ def main() -> None:
                 pts = _pts(landmarks)
                 size = _hand_size(landmarks)
                 if pts and size > 0:
-                    from gesture.classifier import PINCH_OFF_RATIO, PINCH_ON_RATIO
+                    from gesture.classifier import (
+                        PINCH_OFF_RATIO,
+                        PINCH_ON_RATIO,
+                        thumb_extension,
+                        thumb_up_amount,
+                    )
 
                     pinch_state = "on" if controller.pinch_on else "off"
                     latched = controller.latched is not None
+                    tu = thumb_up_amount(landmarks) or 0.0
+                    te = thumb_extension(landmarks) or 0.0
                     print(
                         f"[debug] gesture={gesture} fingers={finger_count(landmarks)} "
                         f"pinch_ratio={ratio:.3f} hand_size={size:.4f} "
+                        f"thumb_up={tu:.3f} thumb_ext={te:.3f} "
                         f"fps={fps:.1f} latched={latched} pinch={pinch_state} "
                         f"base={controller.base:.1f} "
                         f"(thresholds on<{PINCH_ON_RATIO} off>{PINCH_OFF_RATIO})"

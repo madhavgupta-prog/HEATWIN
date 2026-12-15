@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from gesture.classifier import (
+    PINCH_ON_RATIO,
     current_gesture,
     finger_count,
     index_tip_y,
@@ -118,8 +119,11 @@ def test_pinch_hysteresis_thresholds():
     # active pinch: 0.25 in the dead band does NOT end it
     feed_pinch(ctrl, 0.5, [0.4, 0.5], ratio=0.25)
     assert ctrl.pinch_on is True
-    # 0.31 ends it (final commit emitted)
-    events = feed_pinch(ctrl, 0.5, [0.6], ratio=0.31)
+    # 0.31 for < 0.15 s does NOT end it
+    feed_pinch(ctrl, 0.5, [0.6], ratio=0.31)
+    assert ctrl.pinch_on is True
+    # 0.31 held >= 0.15 s ends it (final commit emitted)
+    events = feed_pinch(ctrl, 0.5, [0.8], ratio=0.31)
     assert ctrl.pinch_on is False
     assert any(e["type"] == "setpoint" and e["commit"] for e in events)
 
@@ -263,8 +267,8 @@ def test_relative_setpoint_movement():
     events = feed_pinch(ctrl, 0.9, [round(17.0 + i * 0.01, 2) for i in range(2000)])
     values = [e["value"] for e in events if e["type"] == "setpoint"]
     assert values[-1] == 35.0
-    # end pinch: final commit, base updated
-    events = feed_pinch(ctrl, 0.9, [37.2], ratio=0.31)
+    # end pinch: OFF held >= 0.15 s -> final commit, base updated
+    events = feed_pinch(ctrl, 0.9, [37.2, 37.4], ratio=0.31)
     final = [e for e in events if e["type"] == "setpoint" and e["commit"]]
     assert final and final[-1]["value"] == 35.0
     assert ctrl.base == 35.0
@@ -467,3 +471,110 @@ def test_draw_hand_out_of_range_points_clamped_not_crash():
     frame = np.zeros((480, 640, 3), np.uint8)
     pts = [(2.0, -1.0, 0.0)] * 21  # wildly out of frame; int() is fine
     draw_hand(frame, pts)  # no exception
+
+
+# --------------------------------- BUG 1: pinch session driven by ratio only
+
+
+def test_session_survives_dead_band_and_flicker():
+    """(a) 0.15 -> 0.21 -> 0.25 -> 0.18 -> 0.28 -> 0.35(held) = ONE session,
+    ONE commit:true. Fingers-label flicker must not matter."""
+    ctrl = GestureController(initial_setpoint=57.0)
+    seq = [
+        (0.0, "pinch", 0.15),  # ON
+        (0.3, "pinch", 0.21),  # dead band: stays active
+        (0.6, "pinch", 0.25),
+        (0.9, "pinch", 0.18),  # back under ON: still one session
+        (1.2, "pinch", 0.28),  # dead band again
+        (1.5, "pinch", 0.35),  # above OFF: OFF-timer starts
+        (1.8, "pinch", 0.35),  # OFF held >= 0.15 s -> session ends
+    ]
+    events = []
+    for t, g, r in seq:
+        # pass a "2 fingers" label on the transitional frames to prove the
+        # label is ignored while a pinch is active
+        label = "2" if r >= PINCH_ON_RATIO else g
+        events += ctrl.feed(label, 0.5, r, t)
+    assert ctrl.pinch_on is False
+    commits = [e for e in events if e["type"] == "setpoint" and e["commit"]]
+    assert len(commits) == 1
+    # no commit while the session was active
+    assert all(not e["commit"] for e in events if e["commit"] is False)
+
+
+def test_flicker_around_on_threshold_emits_no_commit():
+    """(b) 0.19/0.21 flicker for 2 s: no commit until the end."""
+    ctrl = GestureController(initial_setpoint=57.0)
+    events = []
+    for i in range(40):  # 2 s at 0.05 s steps
+        ratio = 0.19 if i % 2 == 0 else 0.21
+        events += ctrl.feed("pinch", 0.5, ratio, round(i * 0.05, 2))
+    commits = [e for e in events if e["type"] == "setpoint" and e["commit"]]
+    assert commits == []
+    assert ctrl.pinch_on is True  # still inside the one session
+    # now genuinely end it
+    events += ctrl.feed("pinch", 0.5, 0.35, 2.1)
+    events += ctrl.feed("pinch", 0.5, 0.35, 2.3)
+    commits = [e for e in events if e["type"] == "setpoint" and e["commit"]]
+    assert len(commits) == 1
+
+
+def test_hand_lost_ends_session_with_one_commit():
+    """(c) hand lost >= 0.3 s ends the session with exactly one commit."""
+    ctrl = GestureController(initial_setpoint=57.0)
+    feed_pinch(ctrl, 0.5, [round(i * 0.1, 1) for i in range(8)])  # session+tracking
+    events = []
+    for t in (1.0, 1.2, 1.4):  # no hand for 0.4 s
+        events += ctrl.feed(None, None, None, t)
+    commits = [e for e in events if e["type"] == "setpoint" and e["commit"]]
+    assert len(commits) == 1
+    assert ctrl.pinch_on is False
+
+
+def test_pinch_no_motion_no_setpoint():
+    """(d) confirmed pinch, hand still: no setpoint events at all."""
+    ctrl = GestureController(initial_setpoint=57.0)
+    events = feed_pinch(ctrl, 0.5, [round(i * 0.1, 1) for i in range(20)])
+    setpoints = [e for e in events if e["type"] == "setpoint"]
+    assert setpoints == []
+
+
+def test_session_debounce():
+    """(f) a new pinch within 0.4 s after session end is ignored."""
+    ctrl = GestureController(initial_setpoint=57.0)
+    feed_pinch(ctrl, 0.5, [round(i * 0.1, 1) for i in range(8)])
+    end_events = feed_pinch(ctrl, 0.5, [1.0, 1.2], ratio=0.35)  # OFF held -> end
+    assert any(e.get("commit") for e in end_events)
+    assert ctrl.session_ended_at == 1.2
+    # re-pinch 0.1 s later: ignored
+    feed_pinch(ctrl, 0.5, [1.3], ratio=0.15)
+    assert ctrl.pinch_on is False
+    # after the debounce window it works again
+    feed_pinch(ctrl, 0.5, [round(1.6 + i * 0.1, 1) for i in range(5)], ratio=0.15)
+    assert ctrl.pinch_on is True
+
+
+# ------------------------------------- BUG 2: fist vs thumbs-up fixtures
+def test_fist_with_beside_thumb_not_thumbs_up():
+    """Fist with the thumb folded BESIDE the index: must classify as fist."""
+    lm = fist()
+    assert is_fist(lm)
+    assert not is_thumbs_up(lm)
+    assert current_gesture(lm) == "fist"
+
+
+def test_thumbs_up_rotated_30_degrees():
+    """~30 deg rotation (x-shifted, y-skewed) thumb-up must still classify."""
+    import math
+
+    pts = thumbs_up()
+    angle = math.radians(30)
+    cos_a, sin_a = math.cos(angle), math.sin(angle)
+    cx, cy = 0.5, 0.5
+    rotated = []
+    for x, y, z in pts:
+        dx, dy = x - cx, y - cy
+        rotated.append((cx + dx * cos_a + dy * sin_a, cy - dx * sin_a + dy * cos_a, z))
+    lm = hand(rotated)
+    assert is_thumbs_up(lm)
+    assert current_gesture(lm) == "thumbs_up"

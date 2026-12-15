@@ -28,6 +28,11 @@ HAND_LANDMARK_COUNT = 21
 PINCH_ON_RATIO = 0.20  # pinch STARTS when ratio < PINCH_ON_RATIO
 PINCH_OFF_RATIO = 0.30  # pinch ENDS (already on) when ratio > PINCH_OFF_RATIO
 
+# --- thumbs-up vs fist discrimination (hand_size-normalised) ---------------
+# thumb tip must be clearly ABOVE (smaller y than) thumb MCP/IP and index MCP
+THUMB_UP_MIN = 0.35  # tip above index-MCP by >= 0.35 * hand_size
+THUMB_EXT_MIN = 0.60  # tip-to-index-MCP distance >= 0.60 * hand_size
+
 WRIST = 0
 THUMB_TIP = 4
 THUMB_IP = 3
@@ -137,16 +142,48 @@ def is_fist(landmarks: Landmarks) -> bool:
     return bool(folded and tucked)
 
 
+def thumb_up_amount(landmarks: Landmarks) -> Optional[float]:
+    """Thumb-tip height above index MCP, / hand_size (negative = below)."""
+    p = _pts(landmarks)
+    size = _hand_size(landmarks)
+    if p is None or size <= 0:
+        return None
+    return (p[INDEX_MCP][1] - p[THUMB_TIP][1]) / size
+
+
+def thumb_extension(landmarks: Landmarks) -> Optional[float]:
+    """Thumb-tip to index-MCP distance, / hand_size."""
+    p = _pts(landmarks)
+    size = _hand_size(landmarks)
+    if p is None or size <= 0:
+        return None
+    return _dist(p[THUMB_TIP], p[INDEX_MCP]) / size
+
+
 def is_thumbs_up(landmarks: Landmarks) -> bool:
-    """Thumb extended upward, all other fingers folded."""
+    """Thumb clearly extended UPWARD, other four fingers curled.
+
+    Requires ALL of: tip above thumb MCP/IP and above index MCP by
+    >= THUMB_UP_MIN * hand_size, tip-to-index-MCP >= THUMB_EXT_MIN * hand_size.
+    """
     p = _pts(landmarks)
     if p is None:
         return False
     folded = all(
         not _finger_extended(landmarks, mcp, pip, tip) for mcp, pip, tip in _FINGERS
     )
-    thumb_up = p[THUMB_TIP][1] < p[THUMB_MCP][1] - 0.5 * _hand_size(landmarks)
-    return bool(folded and thumb_up)
+    if not folded:
+        return False
+    above_mcp = p[THUMB_TIP][1] < p[THUMB_MCP][1] and p[THUMB_TIP][1] < p[THUMB_IP][1]
+    up_amount = thumb_up_amount(landmarks)
+    ext_amount = thumb_extension(landmarks)
+    return bool(
+        above_mcp
+        and up_amount is not None
+        and up_amount >= THUMB_UP_MIN
+        and ext_amount is not None
+        and ext_amount >= THUMB_EXT_MIN
+    )
 
 
 def index_tip_y(landmarks: Landmarks) -> Optional[float]:
