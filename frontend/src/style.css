@@ -1046,3 +1046,19 @@ footer b {
 .alarm + .alarm {
   margin-top: 8px;
 }
+
+/* --- gesture toggle + badge (appended; uses existing palette) --- */
+.viewport-tools .gesture-toggle {
+  flex: none;
+}
+.gesture-badge {
+  top: 40px !important; /* above the tools row, below the view title */
+  right: 8px !important;
+}
+@media (max-width: 640px) {
+  .gesture-badge {
+    top: 34px;
+    max-width: 60vw;
+    font-size: 10px;
+  }
+}

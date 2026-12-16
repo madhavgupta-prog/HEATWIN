@@ -45,6 +45,7 @@ import {
   type Sample,
 } from "./types";
 import "./style.css";
+import GestureController from "./GestureController";
 
 const navigation = [
   "Simulation Lab",
@@ -166,6 +167,23 @@ function App() {
     );
   const raf = useRef<number>(0),
     last = useRef<number | null>(null);
+  // gesture state: enabled flag + a ref so WebSocket callbacks never act on
+  // a stale config/run closure (handlers read these each render)
+  const [gesturesOn, setGesturesOn] = useState(() => {
+    try {
+      return localStorage.getItem("heatwin-gestures-enabled") === "1";
+    } catch {
+      return false;
+    }
+  });
+  // holds the latest config/run/loading for the gesture WebSocket callbacks;
+  // assigned again right after run is declared below
+  const latest = useRef({
+    config,
+    run: (_settings: Config) => Promise.resolve(),
+    loading: false,
+    dirty: false,
+  });
   const change = <K extends keyof Config>(key: K, value: Config[K]) => {
     setConfig((c) => ({ ...c, [key]: value }));
     setDirty(true);
@@ -196,6 +214,8 @@ function App() {
   useEffect(() => {
     void run(defaults);
   }, [run]);
+  // keep the latest config/run/loading for the gesture WebSocket callbacks
+  latest.current = { config, run, loading, dirty };
   useEffect(() => {
     if (!playing || !result) {
       last.current = null;
@@ -595,6 +615,28 @@ function App() {
                   >
                     <Crosshair size={16} />
                   </button>
+                  <GestureController
+                    enabled={gesturesOn}
+                    onToggle={setGesturesOn}
+                    handlers={{
+                      onController: (v) => change("controller", v),
+                      onSetpoint: (v) => change("setpoint", v),
+                      onApply: () => {
+                        const { loading, config, run: doRun } = latest.current;
+                        if (!loading) void doRun(config);
+                      },
+                      onPlayPause: () =>
+                        setPlaying((p) => {
+                          const next = !p;
+                          // restarting from the end mirrors the playbar behaviour
+                          return next && time >= config.duration ? (setTime(0), true) : next;
+                        }),
+                      onReset: () => {
+                        setTime(0);
+                        setPlaying(false);
+                      },
+                    }}
+                  />
                 </div>
                 <div className="view-hint">
                   DRAG TO ORBIT&nbsp;&nbsp; · &nbsp;&nbsp;SCROLL TO
